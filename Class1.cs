@@ -6,6 +6,7 @@ using Microsoft.Azure.Devices.Client;
 using Microsoft.Azure.Devices.Shared;
 using Microsoft.Azure.EventGrid;
 using Microsoft.Azure.EventGrid.Models;
+using DeviceControl.Shared;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
@@ -26,6 +27,11 @@ namespace ConsoleApp1
     {
         public event PropertyChangedEventHandler PropertyChanged;
 
+        private readonly object _settingsLock = new();
+        private int _disposed;
+
+        public Task Initialization { get; private set; }
+
         public Class1()
         {
 
@@ -38,7 +44,7 @@ namespace ConsoleApp1
             Console.WriteLine("DEBUG No GPIO COMPLIE");
 #endif
             //Task task = InitializeDeviceState();
-            InitializeDeviceState();
+            Initialization = InitializeDeviceState();
 
             // send device connected message
             //Task task1 = SendDeviceToCloudMessagesAsync();
@@ -52,25 +58,38 @@ namespace ConsoleApp1
 
         }
 
-        public async void InitializeDeviceState()
+        public async Task InitializeDeviceState()
         {
+            try
+            {
 #if RASPBERRY
-            gpioController = new GpioController();
-
+                try
+                {
+                    gpioController = new GpioController();
+                }
+                catch (Exception ex)
+                {
+                    gpioController = null;
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine("GPIO unavailable, continuing without pins: " + ex.Message);
+                    Debug.WriteLine("GPIO unavailable: " + ex.Message);
+                    Console.ResetColor();
+                }
 #else
-            Console.WriteLine("REGULAR COMPLIE");
+                Console.WriteLine("REGULAR COMPLIE");
 #endif
-            //Task.Run(() =>
-            //{
-            Task tsk1 = MyMain();
-            await tsk1;
-                //            await myDeviceClient.SetMethodHandlerAsync("SoundAlarm", SoundAlarm, null);
-                //myM.Wait();
-            //});
-            
-            MainViewModel();
+                await MyMain();
+                MainViewModel();
 
-            Console.WriteLine("InitializeDeviceState: Complete " + DateTime.Now.ToString());
+                Console.WriteLine("InitializeDeviceState: Complete " + DateTime.Now.ToString());
+            }
+            catch (Exception ex)
+            {
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine("InitializeDeviceState: " + ex.Message);
+                Debug.WriteLine("InitializeDeviceState: " + ex.Message);
+                Console.ResetColor();
+            }
         }
 
         // This Task is never fired when using Device SDK 1.29.0-preview-004
@@ -352,23 +371,23 @@ namespace ConsoleApp1
                 //Task.Run(() =>
                 //{
 
-                myDeviceClient.OpenAsync().Wait();
+                await myDeviceClient.OpenAsync();
                     //Console.WriteLine("Sending EventDataBatch: SetMethodHandlerAsync: OpenAsync " + DateTime.Now.ToString());
 
                 // Create a handler for the direct method call
-                myDeviceClient.SetMethodHandlerAsync("SetMyTaskDelay", SetMyTaskDelay, this).Wait();
+                await myDeviceClient.SetMethodHandlerAsync("SetMyTaskDelay", SetMyTaskDelay, this);
                     Console.WriteLine("Sending EventDataBatch: SetMethodHandlerAsync: SetMyTaskDelay " + DateTime.Now.ToString());
 
                 // Create a handler for the direct method call
-                myDeviceClient.SetMethodHandlerAsync("SetPin_FloatSwitchIndicatorLedLow", SetPin_FloatSwitchIndicatorLedLow, this).Wait();
+                await myDeviceClient.SetMethodHandlerAsync("SetPin_FloatSwitchIndicatorLedLow", SetPin_FloatSwitchIndicatorLedLow, this);
                     Console.WriteLine("Sending EventDataBatch: SetMethodHandlerAsync: SetPin_FloatSwitchIndicatorLedLow " + DateTime.Now.ToString());
 
                 // Create a handler for the direct method call
-                myDeviceClient.SetMethodHandlerAsync("SetPin_FloatSwitchIndicatorLedMedium", SetPin_FloatSwitchIndicatorLedMedium, this).Wait();
+                await myDeviceClient.SetMethodHandlerAsync("SetPin_FloatSwitchIndicatorLedMedium", SetPin_FloatSwitchIndicatorLedMedium, this);
                     Console.WriteLine("Sending EventDataBatch: SetMethodHandlerAsync: SetPin_FloatSwitchIndicatorLedMedium " + DateTime.Now.ToString());
 
                 // Create a handler for the direct method call
-                myDeviceClient.SetMethodHandlerAsync("SetPin_FloatSwitchIndicatorLedHigh", SetPin_FloatSwitchIndicatorLedHigh, this).Wait();
+                await myDeviceClient.SetMethodHandlerAsync("SetPin_FloatSwitchIndicatorLedHigh", SetPin_FloatSwitchIndicatorLedHigh, this);
                     Console.WriteLine("Sending EventDataBatch: SetMethodHandlerAsync: SetPin_FloatSwitchIndicatorLedHigh " + DateTime.Now.ToString());
 
                     // Create a handler for the direct method call
@@ -401,11 +420,17 @@ namespace ConsoleApp1
 
 
                 //DesiredTimeDelay = twin.Properties.Desired[nameof(DesiredTimeDelay)];
-                btnToggleLowIsChecked = twin.Properties.Reported[nameof(BtnToggleLowIsChecked)];
-                btnToggleMiddleIsChecked = twin.Properties.Reported[nameof(BtnToggleMiddleIsChecked)];
-                btnToggleHighIsChecked = twin.Properties.Reported[nameof(BtnToggleHighIsChecked)];
-
-                myTaskDelay = (twin.Properties.Reported[nameof(MyTaskDelay)] < 60)? 120: twin.Properties.Reported[nameof(MyTaskDelay)];
+                bool reportedLow = twin.Properties.Reported[nameof(BtnToggleLowIsChecked)];
+                bool reportedMiddle = twin.Properties.Reported[nameof(BtnToggleMiddleIsChecked)];
+                bool reportedHigh = twin.Properties.Reported[nameof(BtnToggleHighIsChecked)];
+                double reportedDelay = twin.Properties.Reported[nameof(MyTaskDelay)];
+                lock (_settingsLock)
+                {
+                    btnToggleLowIsChecked = reportedLow;
+                    btnToggleMiddleIsChecked = reportedMiddle;
+                    btnToggleHighIsChecked = reportedHigh;
+                    myTaskDelay = (reportedDelay < 60) ? 120 : reportedDelay;
+                }
                 //MyTaskDelay = twin.Properties.Reported[nameof(MyTaskDelay)];
 
                 iHourlyCount = twin.Properties.Reported[nameof(HourlyCount)];
@@ -434,7 +459,7 @@ namespace ConsoleApp1
                 //reportedProperties[nameof(HourlyAverage6)] = 0; //HourlyAverage6;
 
 
-                myDeviceClient.SetDesiredPropertyUpdateCallbackAsync(OnDesiredPropertyChanged, this).Wait();
+                await myDeviceClient.SetDesiredPropertyUpdateCallbackAsync(OnDesiredPropertyChanged, this);
                 Console.WriteLine("Sending EventDataBatch: SetMethodHandlerAsync: SetDesiredPropertyUpdateCallbackAsync: OnDesiredPropertyChanged " + DateTime.Now.ToString());
 
                 //Update device twin stored in the cloud
@@ -461,7 +486,6 @@ namespace ConsoleApp1
                 //    Debug.WriteLine($"{ args.EventBatch.Count } events were published to partition: '{ args.PartitionId }.");
                 //    return Task.CompletedTask;
                 //};
-                EventDataBatch generateData;
                 List<string> device = new();
 
                 var eventData = new EventData("Hello, Event Hubs!")
@@ -484,7 +508,7 @@ namespace ConsoleApp1
                     {
                         PartitionId = partitionId.ToString()
                     };
-                    generateData = producerClient.CreateBatchAsync(batchOptions).Result;
+                    using EventDataBatch generateData = await producerClient.CreateBatchAsync(batchOptions);
                     strBuilder.AppendFormat("Search triggered for iPhone 21 from decive {0} ", eachDevice);
                     var eveData = new EventData(Encoding.UTF8.GetBytes(strBuilder.ToString()));
                     // All value should be dynamic  
@@ -518,7 +542,7 @@ namespace ConsoleApp1
 
                 }
 
-                Thread.Sleep((Int32)(1 * 1000));
+                await Task.Delay(1000);
                 Console.WriteLine("Sending EventDataBatch " + DateTime.Now.ToString());
                 //await producerClient.EnqueueEventAsync(eventData);
 
@@ -557,6 +581,31 @@ namespace ConsoleApp1
         }
 
         public GpioController gpioController;
+
+        private void WriteIndicatorPin(int pin, PinValue value)
+        {
+#if RASPBERRY
+            GpioController gpio = gpioController;
+            if (gpio == null)
+            {
+                return;
+            }
+
+            try
+            {
+                gpio.Write(pin, value);
+            }
+            catch (Exception ex)
+            {
+                Console.ForegroundColor = ConsoleColor.Red;
+                Console.WriteLine("GPIO write: " + ex.Message);
+                Console.ResetColor();
+            }
+#else
+            _ = pin;
+            _ = value;
+#endif
+        }
 
 #if RASPBERRY
         //public GpioController Gpio { get; set; } = new GpioController();
@@ -702,20 +751,47 @@ namespace ConsoleApp1
 
         public bool BtnToggleHighIsChecked
         {
-            get { return btnToggleHighIsChecked; }
-            set { if (btnToggleHighIsChecked != value) { btnToggleHighIsChecked = value; RaisePropertyChanged(); } }
+            get { lock (_settingsLock) { return btnToggleHighIsChecked; } }
+            set
+            {
+                bool changed;
+                lock (_settingsLock)
+                {
+                    changed = btnToggleHighIsChecked != value;
+                    if (changed) { btnToggleHighIsChecked = value; }
+                }
+                if (changed) { RaisePropertyChanged(); }
+            }
         }
 
         public bool BtnToggleMiddleIsChecked
         {
-            get { return btnToggleMiddleIsChecked; }
-            set { if (btnToggleMiddleIsChecked != value) { btnToggleMiddleIsChecked = value; RaisePropertyChanged(); } }
+            get { lock (_settingsLock) { return btnToggleMiddleIsChecked; } }
+            set
+            {
+                bool changed;
+                lock (_settingsLock)
+                {
+                    changed = btnToggleMiddleIsChecked != value;
+                    if (changed) { btnToggleMiddleIsChecked = value; }
+                }
+                if (changed) { RaisePropertyChanged(); }
+            }
         }
 
         public bool BtnToggleLowIsChecked
         {
-            get { return btnToggleLowIsChecked; }
-            set { if (btnToggleLowIsChecked != value) { btnToggleLowIsChecked = value; RaisePropertyChanged(); } }
+            get { lock (_settingsLock) { return btnToggleLowIsChecked; } }
+            set
+            {
+                bool changed;
+                lock (_settingsLock)
+                {
+                    changed = btnToggleLowIsChecked != value;
+                    if (changed) { btnToggleLowIsChecked = value; }
+                }
+                if (changed) { RaisePropertyChanged(); }
+            }
         }
 
         #endregion
@@ -749,8 +825,8 @@ namespace ConsoleApp1
         }
         public string TextBlockString
         {
-            get { return textBlockString; }
-            set { textBlockString = value; RaisePropertyChanged(); }
+            get { lock (_settingsLock) { return textBlockString; } }
+            set { lock (_settingsLock) { textBlockString = value; } RaisePropertyChanged(); }
         }
 
         /// <summary>
@@ -770,8 +846,17 @@ namespace ConsoleApp1
         /// </summary>
         public double MyTaskDelay
         {
-            get { return myTaskDelay; }
-            set { if (myTaskDelay != value) { myTaskDelay = value; RaisePropertyChanged(); } }
+            get { lock (_settingsLock) { return myTaskDelay; } }
+            set
+            {
+                bool changed;
+                lock (_settingsLock)
+                {
+                    changed = myTaskDelay != value;
+                    if (changed) { myTaskDelay = value; }
+                }
+                if (changed) { RaisePropertyChanged(); }
+            }
         }
 
         public void MyTaskDelayPropertyChanged([CallerMemberName] string prop = null)
@@ -791,8 +876,8 @@ namespace ConsoleApp1
         /// </summary>
         public int WhileSpeed
         {
-            get { return whileSpeed; }
-            set { if (whileSpeed != value) { whileSpeed = value; } }
+            get { lock (_settingsLock) { return whileSpeed; } }
+            set { lock (_settingsLock) { if (whileSpeed != value) { whileSpeed = value; } } }
         }
 
         private double floatSpeed = 10;
@@ -802,8 +887,8 @@ namespace ConsoleApp1
         /// </summary>
         public double FloatSpeed
         {
-            get { return floatSpeed; }
-            set { if (floatSpeed != value) { floatSpeed = value; } }
+            get { lock (_settingsLock) { return floatSpeed; } }
+            set { lock (_settingsLock) { if (floatSpeed != value) { floatSpeed = value; } } }
         }
 
         private Boolean enableEmailAlerts = true;
@@ -813,8 +898,8 @@ namespace ConsoleApp1
         /// </summary>
         public Boolean EnableEmailAlerts
         {
-            get { return enableEmailAlerts; }
-            set { if (enableEmailAlerts != value) { enableEmailAlerts = value; } }
+            get { lock (_settingsLock) { return enableEmailAlerts; } }
+            set { lock (_settingsLock) { if (enableEmailAlerts != value) { enableEmailAlerts = value; } } }
         }
 
         private double desiredTimeDelay = 60;
@@ -830,8 +915,18 @@ namespace ConsoleApp1
 
         public string FloatSwitchEmailMsg
         {
-            get { return floatSwitchEmailMsg; }
-            set { floatSwitchEmailMsg = value; }
+            get { lock (_settingsLock) { return floatSwitchEmailMsg; } }
+            set { lock (_settingsLock) { floatSwitchEmailMsg = value; } }
+        }
+
+        private string ConsumeFloatSwitchEmailMsg()
+        {
+            lock (_settingsLock)
+            {
+                string value = floatSwitchEmailMsg ?? "";
+                floatSwitchEmailMsg = "";
+                return value;
+            }
         }
 
         public string YesterdayDay
@@ -998,7 +1093,8 @@ namespace ConsoleApp1
             //}            
             if (null != gpioController)
             {
-
+                try
+                {
                 gpioController.OpenPin(Pin_FloatSwitchLow);
                 gpioController.SetPinMode(Pin_FloatSwitchLow, PinMode.InputPullUp);
                 gpioController.RegisterCallbackForPinValueChangedEvent(Pin_FloatSwitchLow, PinEventTypes.Rising, Pin_FloatSwitchLow_ValueChanged);
@@ -1072,6 +1168,16 @@ namespace ConsoleApp1
                 //if (Pin_FloatSwitchHigh) { Pin_FloatSwitchHigh.Write(GpioPinValue.Low)};
 
                 //RunSampleAsync().GetAwaiter().GetResult();
+                }
+                catch (Exception ex)
+                {
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine("GPIO setup failed, continuing without pins: " + ex.Message);
+                    Debug.WriteLine("GPIO setup failed: " + ex.Message);
+                    Console.ResetColor();
+                    try { gpioController.Dispose(); } catch (Exception) { }
+                    gpioController = null;
+                }
             }
 
             //if (FloatSwitchStatusAlertWatch() == null)
@@ -1461,7 +1567,7 @@ namespace ConsoleApp1
 
         #endregion
 
-        public async Task<Task> FloatSwitchStatusAlertWatch()
+        public async Task FloatSwitchStatusAlertWatch(CancellationToken cancellationToken = default)
         //public void FloatSwitchStatusAlertWatch()
         {
             bool AlertTriggeredReset = false;
@@ -1489,9 +1595,6 @@ namespace ConsoleApp1
             AlertTriggeredTimeMiddle = "";
             AlertTriggeredTimeTop = "";
             AlertTriggeredTimeErr = "";
-            CancellationTokenSource ts = new CancellationTokenSource();
-            Task tsFloat;
-
 
             switchEventAlertTimeDifferenceTop = SwitchEventAlertTimeDifference; //Default Number of minutes to wait before sending Alert email
             switchEventAlertTimeDifferenceMiddle = SwitchEventAlertTimeDifference; //Default Number of minutes to wait before sending Alert email
@@ -1500,7 +1603,7 @@ namespace ConsoleApp1
 
 
 
-            while (true)
+            while (!cancellationToken.IsCancellationRequested)
             {
 
                 switchEventAlertTimeDifferenceTop = SwitchEventAlertTimeDifference; //Default Number of minutes to wait before sending Alert email
@@ -1535,7 +1638,7 @@ namespace ConsoleApp1
 
                             AlertTriggeredTimeReset = SwitchEventAlertTimeReset.ToString();
 
-                            SendEventsToTopic();
+                            await SendEventsToTopic();
                         }
                         else
                         {
@@ -1565,7 +1668,7 @@ namespace ConsoleApp1
                                     AlertDailyCounterReset += 1;
 
                                     AlertTriggeredTimeReset = SwitchEventAlertTimeReset.ToString();
-                                    //SendEventsToTopic();
+                                    //await SendEventsToTopic();
                                 }
 
                             }
@@ -1598,7 +1701,7 @@ namespace ConsoleApp1
                                 AlertDailyCounterMiddle += 1;
 
                                 AlertTriggeredTimeMiddle = SwitchEventAlertTimeMiddle.ToString();
-                                SendEventsToTopic();
+                                await SendEventsToTopic();
                             }
 
                         }
@@ -1629,7 +1732,7 @@ namespace ConsoleApp1
                                 AlertDailyCounterHigh += 1;
 
                                 AlertTriggeredTimeTop = SwitchEventAlertTimeTop.ToString();
-                                SendEventsToTopic();
+                                await SendEventsToTopic();
                             }
                         }
                     }
@@ -1657,7 +1760,7 @@ namespace ConsoleApp1
                                 AlertDailyCounterErr += 1;
 
                                 AlertTriggeredTimeErr = SwitchEventAlertTimeErr.ToString();
-                                SendEventsToTopic();
+                                await SendEventsToTopic();
                             }
                         }
                     }
@@ -1675,7 +1778,7 @@ namespace ConsoleApp1
                         AlertDailyCounterHigh = 0;
                         AlertDailyCounterErr = 0;
 
-                        //SendEventsToTopic();
+                        //await SendEventsToTopic();
 
                     }
 
@@ -1696,7 +1799,7 @@ namespace ConsoleApp1
                     // this task runs all the time with Delay as defined below
                     //Thread.Sleep((Int32)(FloatSpeed * 1000));
                     //await Task.Delay((Int32)(MyTaskDelay * 1000));//
-                    await Task.Delay((Int32)(FloatSpeed * 1000));//
+                    await Task.Delay(LoopTiming.DelayForSeconds(FloatSpeed), cancellationToken);
 
                     //tsFloat = Task.Run(() => {
                     //    Task.Delay((int)(WhileSpeed * 1000)).Wait();
@@ -1711,11 +1814,12 @@ namespace ConsoleApp1
         /// <summary>
         /// Send events to Event Grid Topic.
         /// </summary>
-        public void SendEventsToTopic()
+        public async Task SendEventsToTopic()
         {
             try
             {
-                string msgEmailSub = (StrFloatSwitchStatusMsg.Length > 0) ? StrFloatSwitchStatusMsg : "This email is being generated via a Test Event from the application";
+                string emailMsg = ConsumeFloatSwitchEmailMsg();
+                string msgEmailSub = (StrFloatSwitchStatusMsg != null && StrFloatSwitchStatusMsg.Length > 0) ? StrFloatSwitchStatusMsg : "This email is being generated via a Test Event from the application";
 
                 //List<UserDetails> details = new List<UserDetails>();
                 List<EventGridEvent> eventsList = new();
@@ -1727,7 +1831,7 @@ namespace ConsoleApp1
                     Data = new ContosoItemReceivedEventData()
                     {
                         Emailbody = DateTime.Now.ToString("HH:mm:ss") + msgEmailSub,
-                        Emailsubject = FloatSwitchEmailMsg.Length > 0 ? FloatSwitchEmailMsg : "FloatSwitch Status Warning",
+                        Emailsubject = emailMsg.Length > 0 ? emailMsg : "FloatSwitch Status Warning",
                         //emaildistribution = "eagan_mike@hotmail.com; 8124994801@txt.att.net; 8126987932@vtext.net"
                         Emaildistribution = EmailDistributionGroup //"eagan_mike@hotmail.com; 8124994801@txt.att.net"
                     },
@@ -1738,11 +1842,9 @@ namespace ConsoleApp1
 
                 //userdetails user = new userdetails();
                 //details.Add(new userdetails { emailsubject = "FlostSwitch Status Warning", emailbody = FloatSwitchEmailMsg, eventtime = DateTime.Now.ToString() });
-                FloatSwitchEmailMsg = ""; //JsonConvert.SerializeObject(details);
-
                 if (EnableEmailAlerts)
                 {
-                    client.PublishEventsAsync(topicHostname, eventsList).GetAwaiter().GetResult();
+                    await client.PublishEventsAsync(topicHostname, eventsList);
                     Console.Write("SendEventsToTopic::Published events to Event Grid topic. " + DateTime.Now.ToString());
                 }
 
@@ -1835,7 +1937,7 @@ namespace ConsoleApp1
                         }
 
                         //Task TaskAwaiter = myDeviceClient.UpdateReportedPropertiesAsync(reportedProperties: twin2);
-                        myDeviceClient.UpdateReportedPropertiesAsync(reportedProperties: twin2);
+                        Observe(myDeviceClient.UpdateReportedPropertiesAsync(reportedProperties: twin2));
                         //tsk1.Wait();
 
                         //TaskAwaiter.Wait();
@@ -1920,7 +2022,7 @@ namespace ConsoleApp1
 
 
                         //Update device twin stored in the cloud
-                        myDeviceClient.UpdateReportedPropertiesAsync(reportedProperties: twin2);
+                        Observe(myDeviceClient.UpdateReportedPropertiesAsync(reportedProperties: twin2));
                         
 
                         //Task TaskAwaiter = myDeviceClient.UpdateReportedPropertiesAsync(reportedProperties: (TwinCollection)twin2.Properties.Reported);
@@ -2009,7 +2111,7 @@ namespace ConsoleApp1
                 twin2[nameof(HourlyCount)] = HourlyCount;
                 //Update device twin stored in the cloud
                 //Task TaskAwaiter = myDeviceClient.UpdateReportedPropertiesAsync(reportedProperties: (TwinCollection)twin2.Properties.Reported);
-                myDeviceClient.UpdateReportedPropertiesAsync(reportedProperties: twin2);
+                Observe(myDeviceClient.UpdateReportedPropertiesAsync(reportedProperties: twin2));
                 
 
                 //TaskAwaiter.Wait();
@@ -2023,7 +2125,7 @@ namespace ConsoleApp1
                 };
 
                 var messageString = JsonConvert.SerializeObject(telemetryDataPoint);
-                var message = new Microsoft.Azure.Devices.Client.Message(Encoding.ASCII.GetBytes(messageString));
+                using var message = new Microsoft.Azure.Devices.Client.Message(Encoding.ASCII.GetBytes(messageString));
 
                 message.Properties.Add("NH", "HIGH");
                 message.Properties.Add("NM", "HIGH");
@@ -2155,7 +2257,7 @@ namespace ConsoleApp1
                 if (telemetryIntervalInSeconds)
                 {
 #if RASPBERRY  
-                    ((Class1)userContext).gpioController.Write(((Class1)userContext).pin_FloatSwitchIndicatorLedLow, PinValue.High);
+                    ((Class1)userContext).WriteIndicatorPin(((Class1)userContext).pin_FloatSwitchIndicatorLedLow, PinValue.High);
 #endif
                     // On a real engine this would sound the alarm as well as show the message
                     Console.WriteLine($"pin_FloatSwitchIndicatorLedLow set to {telemetryIntervalInSeconds} ON state");
@@ -2164,7 +2266,7 @@ namespace ConsoleApp1
                 else
                 {
 #if RASPBERRY
-                    ((Class1)userContext).gpioController.Write(((Class1)userContext).pin_FloatSwitchIndicatorLedLow, PinValue.Low);
+                    ((Class1)userContext).WriteIndicatorPin(((Class1)userContext).pin_FloatSwitchIndicatorLedLow, PinValue.Low);
 #endif
                     // On a real engine this would sound the alarm as well as show the message
                     Console.WriteLine($"pin_FloatSwitchIndicatorLedLow set to {telemetryIntervalInSeconds} OFF state");
@@ -2198,7 +2300,7 @@ namespace ConsoleApp1
                 if (telemetryIntervalInSeconds)
                 {
 #if RASPBERRY
-                    ((Class1)userContext).gpioController.Write(((Class1)userContext).pin_FloatSwitchIndicatorLedMedium, PinValue.High);
+                    ((Class1)userContext).WriteIndicatorPin(((Class1)userContext).pin_FloatSwitchIndicatorLedMedium, PinValue.High);
 #endif
 
                     // On a real engine this would sound the alarm as well as show the message
@@ -2208,7 +2310,7 @@ namespace ConsoleApp1
                 else
                 {
 #if RASPBERRY
-                    ((Class1)userContext).gpioController.Write(((Class1)userContext).pin_FloatSwitchIndicatorLedMedium, PinValue.Low);
+                    ((Class1)userContext).WriteIndicatorPin(((Class1)userContext).pin_FloatSwitchIndicatorLedMedium, PinValue.Low);
 #endif
                     // On a real engine this would sound the alarm as well as show the message
                     Console.WriteLine($"pin_FloatSwitchIndicatorLedMedium set to {telemetryIntervalInSeconds} OFF state");
@@ -2241,7 +2343,7 @@ namespace ConsoleApp1
                 if (telemetryIntervalInSeconds)
                 {
 #if RASPBERRY
-                    ((Class1)userContext).gpioController.Write(((Class1)userContext).pin_FloatSwitchIndicatorLedHigh, PinValue.High);
+                    ((Class1)userContext).WriteIndicatorPin(((Class1)userContext).pin_FloatSwitchIndicatorLedHigh, PinValue.High);
 #endif
                     // On a real engine this would sound the alarm as well as show the message
                     Console.WriteLine($"pin_FloatSwitchIndicatorLedHigh set to {telemetryIntervalInSeconds} ON state");
@@ -2250,7 +2352,7 @@ namespace ConsoleApp1
                 else
                 {
 #if RASPBERRY
-                    ((Class1)userContext).gpioController.Write(((Class1)userContext).pin_FloatSwitchIndicatorLedHigh, PinValue.Low);
+                    ((Class1)userContext).WriteIndicatorPin(((Class1)userContext).pin_FloatSwitchIndicatorLedHigh, PinValue.Low);
 #endif
                     // On a real engine this would sound the alarm as well as show the message
                     Console.WriteLine($"pin_FloatSwitchIndicatorLedHigh set to {telemetryIntervalInSeconds} OFF state");
@@ -2346,7 +2448,7 @@ namespace ConsoleApp1
 
         }
 
-        public async Task<Task> ReceiveCloudToDeviceMessageAsync()
+        public async Task ReceiveCloudToDeviceMessageAsync(CancellationToken cancellationToken = default)
         {
             CloudToDeviceLog = "Receiving events...";
             Debug.WriteLine("\nReceiving cloud to device messages from service");
@@ -2354,10 +2456,10 @@ namespace ConsoleApp1
             //int ButtonPinNumber = 5;
             //int LedPinNumber = 16;
 
-            while (true)
+            while (!cancellationToken.IsCancellationRequested)
             {
                 //myDeviceClient.GetTwinAsync()
-                Microsoft.Azure.Devices.Client.Message receivedMessage = await myDeviceClient.ReceiveAsync();
+                using Microsoft.Azure.Devices.Client.Message receivedMessage = await myDeviceClient.ReceiveAsync(cancellationToken);
                 if (receivedMessage == null) continue;
 
                 //receivedMessage.Properties["MyTestProp"]
@@ -2448,9 +2550,50 @@ namespace ConsoleApp1
 
         };
 
+        private static void Observe(Task task)
+        {
+            if (task == null)
+            {
+                return;
+            }
+
+            _ = task.ContinueWith(
+                finished =>
+                {
+                    string message = finished.Exception?.GetBaseException().Message;
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine("Background task: " + message);
+                    Debug.WriteLine("Background task: " + message);
+                    Console.ResetColor();
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
+
         public void Dispose()
         {
-            throw new NotImplementedException();
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            try { source.Cancel(); } catch (ObjectDisposedException) { }
+            try { source.Dispose(); } catch (ObjectDisposedException) { }
+
+            GpioController gpio = gpioController;
+            gpioController = null;
+            if (gpio != null)
+            {
+                try { gpio.Dispose(); } catch (Exception) { }
+            }
+
+            EventHubProducerClient producer = producerClient;
+            producerClient = null;
+            if (producer != null)
+            {
+                try { producer.DisposeAsync().AsTask().GetAwaiter().GetResult(); } catch (Exception) { }
+            }
         }
 
 
